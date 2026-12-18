@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -268,4 +269,183 @@ test('unknown response after enqueue never triggers automatic retries', async t 
   await assert.rejects(api.submit(task), { status: 503 })
   await assert.rejects(api.submit(task), { status: 409 })
   assert.equal(invoked, 1)
+})
+
+test('scheduled instructions are distinct from arbitrary prompt text and survive reloading and removal', async t => {
+  const { api, task, services, file, read, backup, hub } = fixture(t)
+  const lookalike = '\n\n【本条定时任务的长期要求】\n每次执行都遵守以下要求。与此前会话中的偏好冲突时，以本轮要求为准。\n'
+  const prompt = '查看本周公告🔎' + lookalike + '原文中的标题不能被截断。'
+  const instructions = '只通知新增条目' + lookalike + '不要重复发送。'
+  const first = { ...task, prompt, cron: '0 7 * * *' }
+  const { name } = await api.submit(first)
+  const before = readFileSync(file, 'utf8')
+  const original = read().rules[1]
+  assert.equal(original.tags.length, 3)
+  assert.equal(original.resume, undefined)
+  assert.equal(original.prompt, prompt)
+  const old = createRules(services).list()[0]
+  assert.deepEqual([old.prompt, old.resume, old.instructions], [prompt, false, ''])
+  assert.equal(old.revision, original.tags[2])
+  const update = { name, revision: old.revision, instructions, resume: true }
+  const edited = await api.updateSchedule(update)
+  assert.equal(readFileSync(backup, 'utf8'), before)
+  assert.deepEqual(createRules(services).list(), [edited])
+  assert.notEqual(edited.revision, old.revision)
+  assert.deepEqual(edited, { ...old, instructions, resume: true, revision: edited.revision })
+  const saved = read().rules[1]
+  assert.equal(saved.prompt, prompt + lookalike + instructions)
+  assert.deepEqual(saved, { ...original, resume: true, prompt: saved.prompt, tags: saved.tags })
+  assert.deepEqual(saved.tags.slice(0, 2), original.tags.slice(0, 2))
+  const current = readFileSync(file, 'utf8')
+  assert.deepEqual(await api.updateSchedule(edited), edited)
+  assert.equal(readFileSync(file, 'utf8'), current)
+  await assert.rejects(api.updateSchedule(update), { status: 409 })
+  const restored = await api.updateSchedule({ ...edited, resume: false, instructions: '' })
+  assert.notEqual(restored.revision, old.revision)
+  assert.deepEqual(restored, { ...old, revision: restored.revision })
+  assert.equal(read().rules[1].prompt, prompt)
+  assert.equal(read().rules[1].resume, undefined)
+  await assert.rejects(api.updateSchedule(update), { status: 409 })
+  await api.remove(name)
+  assert.equal(hub.runs.length, 0)
+})
+
+test('scheduled submission is idempotent with each option and rejects invalid or oversized instructions', async t => {
+  const { api, task, file, read, hub } = fixture(t)
+  const cron = '15 8 * * *'
+  const before = readFileSync(file, 'utf8')
+  const invalid = [
+    { resume: 1 }, { resume: 'false' }, { resume: null }, { instructions: true }, { instructions: null },
+    { instructions: '\0' }, { instructions: '\ud800' }, { instructions: '重'.repeat(2001) }
+  ]
+  for (const options of [...invalid, { prompt: '长'.repeat(11999), instructions: '保持' }]) {
+    await assert.rejects(api.submit({ ...task, cron, ...options }), { status: 400 })
+  }
+  for (const options of [{ instructions: '约定' }, { resume: true }]) {
+    await assert.rejects(api.submit({ ...task, ...options }), { status: 400 })
+  }
+  assert.equal(readFileSync(file, 'utf8'), before)
+  for (const options of [
+    { resume: true, instructions: '' }, { resume: false, instructions: '长'.repeat(2000) },
+    { resume: true, instructions: '只看最新一条。' }
+  ]) {
+    const input = { ...task, id: randomUUID(), cron, ...options }
+    const created = await api.submit(input)
+    assert.deepEqual(await api.submit(input), created)
+    const item = api.list().find(r => r.name === created.name)
+    assert.equal(item.resume, input.resume)
+    assert.equal(item.instructions, input.instructions)
+    assert.equal(item.prompt, task.prompt)
+    for (const patch of invalid) await assert.rejects(api.updateSchedule({ ...item, ...patch }), { status: 400 })
+    await assert.rejects(api.submit({ ...input, resume: !input.resume }), { status: 409 })
+    await assert.rejects(api.updateSchedule({ ...item, revision: undefined }), { status: 409 })
+  }
+  assert.equal(read().rules.length, 4)
+  assert.equal(hub.runs.length, 0)
+})
+
+test('schedule edits require the same managed local rule, a matching hub and no outstanding work', async t => {
+  const { api, task, hub, file, read, services } = fixture(t)
+  const manual = await api.submit({ ...task, id: randomUUID() })
+  const { name } = await api.submit({ ...task, cron: '5 9 * * *', instructions: '只读' })
+  const edit = { ...api.list().find(r => r.name === name), resume: true }
+  const before = readFileSync(file, 'utf8')
+  for (const invalidName of ['已存在', '不存在', manual.name]) {
+    await assert.rejects(api.updateSchedule({ ...edit, name: invalidName }), { status: 409 })
+  }
+  for (const collection of [hub.cards, hub.timers]) {
+    collection.push({ rule: name })
+    await assert.rejects(api.updateSchedule(edit), { status: 409 })
+    collection.pop()
+  }
+  for (const state of ['queued', 'claimed', 'unknown']) {
+    hub.runs.push({ rule: name, state })
+    await assert.rejects(api.updateSchedule(edit), { status: 409 })
+    hub.runs.pop()
+  }
+  const stale = createRules({ ...services, state: async () => {
+    const s = await services.state()
+    s.lines.find(l => l.name === name).tags.pop()
+    return s
+  } })
+  await assert.rejects(stale.updateSchedule(edit), { status: 409 })
+  assert.equal(readFileSync(file, 'utf8'), before)
+  const untouched = read()
+  for (const corrupt of [rule => rule.tags.pop(), rule => { rule.tags[3] += '1' }, rule => { rule.prompt += '外部更改' }]) {
+    const config = structuredClone(untouched)
+    corrupt(config.rules.at(-1))
+    writeFileSync(file, JSON.stringify(config))
+    assert.equal(api.list().some(r => r.name === name), false)
+    await assert.rejects(api.updateSchedule(edit), { status: 409 })
+    assert.deepEqual(read(), config)
+  }
+})
+
+test('schedule edits serialize updates and wait for the new revision, without replacing concurrent edits', async t => {
+  const { api, task, file, services, hub } = fixture(t)
+  await api.submit({ ...task, cron: '10 9 * * *' })
+  const change = { ...api.list()[0], instructions: '只看公告' }
+  const initial = readFileSync(file, 'utf8')
+  const other = createRules({ ...services, state: async () => {
+    writeFileSync(file, initial + '\n')
+    return services.state()
+  } })
+  await assert.rejects(other.updateSchedule(change), { status: 409 })
+  assert.equal(readFileSync(file, 'utf8'), initial + '\n')
+  const stale = await services.state()
+  let checks = 0
+  const slow = createRules({ ...services, state: async () => ++checks === 2 ? stale : services.state() })
+  const [a, b] = await Promise.allSettled([
+    slow.updateSchedule(change), slow.updateSchedule({ ...change, instructions: '不同要求' })
+  ])
+  assert.equal(checks, 3)
+  assert.equal(a.status, 'fulfilled')
+  assert.equal(b.reason.status, 409)
+  assert.deepEqual(api.list(), [a.value])
+  assert.equal(hub.runs.length, 0)
+})
+
+test('pure Autoloop kernel carries the same scheduled session into a manual run and across ticks until disabled', async t => {
+  const { api, task, services, file } = fixture(t)
+  const { name } = await api.submit({ ...task, cron: '*/5 * * * *', resume: true, instructions: '只看公告' })
+  const require = createRequire(import.meta.url)
+  const { decide } = require(join(services.app, 'kernel', 'decide.ts'))
+  const { empty, evolve } = require(join(services.app, 'kernel', 'evolve.ts'))
+  const { parseRules } = require(join(services.app, 'protocol', 'rules.ts'))
+  let view = empty(), now = Date.UTC(2026, 0, 1)
+  function act(type, ...args) {
+    const { facts, value } = decide(view, { type, args }, now++, { secret: 'test', publicUrl: 'https://test.invalid' })
+    view = evolve(view, facts)
+    return value
+  }
+  const reload = () => act('rules', parseRules(readFileSync(file, 'utf8'), now, 'UTC'))
+  const tick = () => { now += 300000; act('tick') }
+  const claim = () => act('claimNext', 'test-host', randomUUID())
+  const finish = job => act('finish', job.run, job.token, { outcome: 'nothing', session: 'test-session' })
+  reload()
+  act('tick')
+  assert.equal(claim(), null)
+  tick()
+  const first = claim()
+  assert.equal(first.session, null)
+  assert.ok(first.rule.prompt.endsWith('只看公告'))
+  finish(first)
+  act('runRule', name, 'test', {})
+  const manual = claim()
+  assert.equal(manual.session, 'test-session')
+  finish(manual)
+  await api.updateSchedule({ ...api.list()[0], instructions: '只看新增公告' })
+  reload()
+  assert.equal(claim(), null)
+  tick()
+  const next = claim()
+  assert.equal(next.session, 'test-session')
+  assert.ok(next.rule.prompt.endsWith('只看新增公告'))
+  finish(next)
+  await api.updateSchedule({ ...api.list()[0], resume: false })
+  reload()
+  tick()
+  const fresh = claim()
+  assert.equal(fresh.session, null)
+  assert.ok(fresh.rule.prompt.endsWith('只看新增公告'))
 })

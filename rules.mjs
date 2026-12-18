@@ -10,6 +10,7 @@ const suffix = id => ' · ' + id.slice(0, 8)
 const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 16)
 const agentId = agent => 'console-' + hash(agent)
 const localPath = path => /^[a-z]:[\\/]/i.test(path) && !/[\x00-\x1f:*?"<>|]/.test(path.slice(2))
+const instructionsHeading = '\n\n【本条定时任务的长期要求】\n每次执行都遵守以下要求。与此前会话中的偏好冲突时，以本轮要求为准。\n'
 
 function fail(message, status = 400) {
   throw Object.assign(new Error(message), { status })
@@ -47,6 +48,28 @@ function directory(path) {
   fail('工作目录不存在、无法访问或指向网络位置。')
 }
 
+function scheduleOptions(resume, instructions) {
+  if (typeof resume !== 'boolean') fail('请选择是否续用上次会话。')
+  if (typeof instructions !== 'string' || !instructions.isWellFormed() || instructions.includes('\0') || instructions.length > 2000) {
+    fail('长期要求必须为文字，最多 2000 个字符。')
+  }
+  return { resume, instructions: instructions.trim() }
+}
+
+// Keep the prompt boundary in the fingerprinted tags. A user can type the same
+// heading in the original prompt or in the instructions without losing text.
+// Initial submission is deterministic. Each later edit gets a fresh revision,
+// including an edit that restores the previous contents.
+function scheduledRule(body, id, { resume, instructions }, edit = false) {
+  const prompt = body.prompt + (instructions ? instructionsHeading + instructions : '')
+  if (prompt.length > 12000) fail('任务指令、长期要求和自动添加的标题合计不能超过 12000 个字符。')
+  const rule = { ...body, prompt }
+  if (resume) rule.resume = true
+  else delete rule.resume
+  const meta = 'schedule-v1:' + body.prompt.length + (edit ? ':' + randomUUID() : '')
+  return { ...rule, tags: [tag, id, hash([rule, meta]), meta] }
+}
+
 function validate(input, models) {
   if (!input || typeof input !== 'object') fail('请填写任务内容。')
   const { id, prompt, cwd, title = '', access, model = '', effort = '', cron = '' } = input
@@ -58,13 +81,16 @@ function validate(input, models) {
   if (title.length > 80) fail('任务名称最多 80 个字符。')
   if (!['read', 'edit'].includes(access)) fail('请选择只读或工作目录内编辑。')
   if (cron.length > 160 || (cron && !cron.trim())) fail('请填写有效的五段式 cron 表达式。')
+  const options = scheduleOptions(input.resume === undefined ? false : input.resume,
+    input.instructions === undefined ? '' : input.instructions)
+  if (!cron && (options.resume || options.instructions)) fail('只有定时任务可以设置续用会话和长期要求。')
   const eligible = model ? models.filter(entry => entry.id === model) : models
   if (model && !eligible.length) fail('请选择可用的 Codex 模型。')
   if (effort && !eligible.some(entry => entry.efforts.includes(effort))) fail('此模型不支持所选推理强度。')
   const short = title.trim() || [...prompt.trim().split(/[\r\n]/, 1)[0]].slice(0, 30).join('')
   return {
     id, title: short.replace(/[\x00-\x1f\x7f]/g, ' '), prompt: prompt.trim(),
-    cwd: directory(cwd.trim()), access, model, effort, cron: cron.trim()
+    cwd: directory(cwd.trim()), access, model, effort, cron: cron.trim(), ...options
   }
 }
 
@@ -72,13 +98,29 @@ function validate(input, models) {
 // If a user later edits a managed rule or agent, leave that entry to the user.
 function identify(rule, agents) {
   if (rule.tags?.[0] !== tag) return
-  const { tags: [, id, fingerprint], ...body } = rule
+  const { tags: [, id, fingerprint, meta], ...body } = rule
   const agent = agents[rule.to]
-  if (!uuid.test(id) || !rule.name.endsWith(suffix(id)) || !agent || rule.to !== agentId(agent) || hash(body) !== fingerprint) return
+  if (!uuid.test(id) || !rule.name.endsWith(suffix(id)) || !agent || rule.to !== agentId(agent)) return
   const { name, prompt, cwd, when } = rule
   const { model = '', effort = '', access } = agent
   const cron = when.cron ?? ''
-  return { name, title: name.slice(0, -suffix(id).length), prompt, cwd, model, effort, access, cron, kind: cron ? 'schedule' : 'once' }
+  const item = { name, title: name.slice(0, -suffix(id).length), prompt, cwd, model, effort, access, cron, kind: cron ? 'schedule' : 'once' }
+  let instructions = ''
+  if (meta === undefined) {
+    if (hash(body) !== fingerprint) return
+  } else {
+    if (!cron || rule.tags.length !== 4 || hash([body, meta]) !== fingerprint || !prompt) return
+    const [, size, version] = /^schedule-v1:([1-9]\d{0,4})(?::(.+))?$/.exec(meta) ?? []
+    const length = Number(size)
+    if (!size || (version && !uuid.test(version)) || length > prompt.length || prompt.length > 12000) return
+    item.prompt = prompt.slice(0, length)
+    if (length !== prompt.length) {
+      if (!prompt.startsWith(instructionsHeading, length)) return
+      instructions = prompt.slice(length + instructionsHeading.length)
+      if (!instructions.trim() || instructions.length > 2000) return
+    }
+  }
+  return cron ? { ...item, resume: rule.resume === true, instructions, revision: fingerprint } : item
 }
 
 function entriesFor(task, worker) {
@@ -86,6 +128,7 @@ function entriesFor(task, worker) {
   const agent = { name: 'Codex · 控制台', use: 'codex', worker, access, ...(model && { model }), ...(effort && { effort }) }
   const when = cron ? { cron } : { source: 'local', types: ['console.' + id] }
   const rule = { name: title + suffix(id), when, to: agentId(agent), cwd, prompt }
+  if (cron && (task.resume || task.instructions)) return { agent, rule: scheduledRule(rule, id, task) }
   rule.tags = [tag, id, hash(rule)]
   return { agent, rule }
 }
@@ -150,7 +193,7 @@ export function createRules({ home, app = join(home, 'app'), models, state, run 
       if (snapshot) {
         const line = snapshot.lines.find(item => item.name === rule.name)
         if (!worker && !line) return
-        if (worker && line?.agent === rule.to && line.tags?.[1] === rule.tags[1] && line.tags[2] === rule.tags[2]) {
+        if (worker && line?.agent === rule.to && JSON.stringify(line.tags) === JSON.stringify(rule.tags)) {
           if (snapshot.agents && !snapshot.agents.some(a => a.id === rule.to && a.use === 'codex' &&
             a.worker === worker && !a.program && !a.fallback)) {
             fail('中台已加载的执行端配置与本机不一致，请检查 rules.json 和 agent-autoloop doctor。', 409)
@@ -208,16 +251,60 @@ export function createRules({ home, app = join(home, 'app'), models, state, run 
     catch { fail('任务已保存，未确认是否入队。请先查看运行记录，避免重复执行。', 503) }
   }
 
+  function checkUnused({ runs, cards, timers = [] }, name) {
+    if (runs.some(row => row.rule === name && ['queued', 'claimed', 'unknown'].includes(row.state))
+      || cards.some(card => card.rule === name) || timers.some(timer => timer.rule === name)) {
+      fail('此任务还有未结束的轮次、卡片或复查，请先处理。', 409)
+    }
+  }
+
+  async function updateSchedule({ name, revision, resume, instructions } = {}) {
+    const options = scheduleOptions(resume, instructions)
+    const config = read()
+    const { rules, agents } = config.data
+    const rule = rules.find(entry => entry.name === name)
+    const item = rule && identify(rule, agents)
+    if (item?.kind !== 'schedule') fail('只能修改由控制台创建且未经外部改动的定时任务。', 409)
+    if (revision !== item.revision) fail('定时任务已在别处修改，请刷新后重新核对。', 409)
+    const { worker } = localCodex(config.data)
+    const agent = agents[rule.to]
+    const verifyWorker = () => {
+      if (agent.worker !== worker || agent.use !== 'codex' || agent.program || agent.fallback ||
+        localCodex(config.data).worker !== worker) fail('本机执行端已变更，请刷新后再试。', 409)
+    }
+    verifyWorker()
+    const { tags, ...body } = rule
+    const next = scheduledRule({ ...body, prompt: item.prompt }, tags[1], options, true)
+    const snapshot = await online()
+    const line = snapshot.lines.find(entry => entry.name === name)
+    if (line?.agent !== rule.to || JSON.stringify(line.tags) !== JSON.stringify(tags) ||
+      !Array.isArray(snapshot.timers) || !snapshot.agents?.some(a => a.id === rule.to && a.use === 'codex' &&
+        a.worker === worker && !a.program && !a.fallback)) {
+      fail('中台和本机的定时任务状态尚未同步，请刷新后再试。', 409)
+    }
+    checkUnused(snapshot, name)
+    if (item.instructions === options.instructions && item.resume === options.resume) {
+      verifyWorker()
+      if (read().raw !== config.raw) fail('规则文件已在别处更改，请刷新后再试。', 409)
+      return item
+    }
+    rules[rules.indexOf(rule)] = next
+    save(config, verifyWorker)
+    await waitFor(next, worker)
+    const latest = read().data
+    const saved = latest.rules.find(entry => entry.name === name)
+    const result = saved && identify(saved, latest.agents)
+    if (result?.revision !== next.tags[2]) fail('定时任务在加载期间被修改，请刷新后核对。', 409)
+    verifyWorker()
+    return result
+  }
+
   async function remove(name) {
     const config = read()
     const { rules, agents, elsewhere = [] } = config.data
     const rule = rules.find(item => item.name === name)
     if (!rule || !identify(rule, agents)) fail('仅能移除由控制台创建且未经外部修改的规则。', 409)
-    const { runs, cards, timers = [] } = await online()
-    if (runs.some(row => row.rule === name && ['queued', 'claimed', 'unknown'].includes(row.state))
-      || cards.some(card => card.rule === name) || timers.some(timer => timer.rule === name)) {
-      fail('此任务还有未结束的轮次、卡片或复查，请先处理。', 409)
-    }
+    checkUnused(await online(), name)
     rules.splice(rules.indexOf(rule), 1)
     if (![...rules, ...elsewhere].some(item => item.to === rule.to)
       && !Object.values(agents).some(item => item.fallback === rule.to)) delete agents[rule.to]
@@ -239,6 +326,7 @@ export function createRules({ home, app = join(home, 'app'), models, state, run 
       return rules.map(rule => identify(rule, agents)).filter(Boolean)
     },
     submit: task => serialize(() => submit(task)),
+    updateSchedule: options => serialize(() => updateSchedule(options)),
     remove: name => serialize(() => remove(name))
   }
 }

@@ -78,7 +78,7 @@ test('console bridge submits to an isolated hub, resumes a decision, stops work 
   await poll()
 
   const { makeBridge } = await import('../bridge.mjs')
-  const bridge = await makeBridge({ root: home, app, store })
+  let bridge = await makeBridge({ root: home, app, store })
   const settings = await bridge('settings')
   const check = await bridge('diagnose')
   assert.equal(check.ok, true, JSON.stringify(check.checks))
@@ -160,6 +160,50 @@ test('console bridge submits to an isolated hub, resumes a decision, stops work 
   assert.ok((await schedule()).paused)
   await bridge('rule', { name: later.name, action: 'resume' })
   assert.equal((await schedule()).paused, false)
+  await t.test('a schedule keeps corrections across turns, with explicit opt-in to reusing the same Codex session', async () => {
+    const name = later.name
+    const managed = async () => (await bridge('state')).managed.find(item => item.name === name)
+    const previous = await managed()
+    assert.equal(previous.resume, false)
+    assert.equal(previous.instructions, '')
+    const instructions = '只提醒新增的公告，忽略已读项目。'
+    const update = { name, revision: previous.revision, resume: true, instructions }
+    const revised = await bridge('schedule', update)
+    assert.deepEqual(revised, await managed())
+    assert.equal(revised.prompt, draft.prompt)
+    assert.equal(revised.cron, cron)
+    assert.equal(revised.resume, true)
+    assert.equal(revised.instructions, instructions)
+    assert.notEqual(revised.revision, previous.revision)
+    await assert.rejects(bridge('schedule', { ...update, instructions: '过期的更改。' }))
+    assert.equal((await poll()).job, null, 'editing a schedule must not submit work')
+
+    // Exercise the actual hub's session selection without waiting for wall-clock cron.
+    async function startTurn() {
+      const { run } = await bridge('rule', { name, action: 'run' })
+      const { job } = await poll()
+      assert.equal(job.run, run)
+      assert.equal(job.rule.name, name)
+      assert.ok(job.rule.prompt.includes(draft.prompt))
+      assert.ok(job.rule.prompt.includes(instructions))
+      return job
+    }
+    const initial = await startTurn()
+    const session = randomUUID()
+    await worker.started(initial.run, initial.token, { session })
+    await assert.rejects(bridge('schedule', { ...update, revision: revised.revision, resume: false }))
+    await worker.result(initial.run, initial.token, { outcome: 'done', summary: '已记录初始状态。' })
+    const next = await startTurn()
+    assert.equal(next.session, session)
+    await worker.started(next.run, next.token, { session })
+    await worker.result(next.run, next.token, { outcome: 'nothing', summary: '没有新增公告。' })
+    const fresh = await bridge('schedule', { ...update, revision: revised.revision, resume: false })
+    assert.equal(fresh.instructions, instructions)
+    assert.equal(fresh.resume, false)
+    const independent = await startTurn()
+    assert.ok(!independent.session)
+    await worker.result(independent.run, independent.token, { outcome: 'done', summary: '只应用长期要求。' })
+  })
   await bridge('remove', { name: later.name })
   await bridge('remove', { name: task.name })
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).rules, [existing])
@@ -225,10 +269,106 @@ test('console bridge submits to an isolated hub, resumes a decision, stops work 
     assert.match(report.rule.prompt, /乙组共 17 条/)
     assert.match(report.rule.prompt, /复核到 42 条/)
     assert.doesNotMatch(report.rule.prompt, /需要用户选择|receipt-private|tool-private/)
+    await writeFinal(report, '汇总完成。\n总计两项结论，等待进一步复核。')
     await worker.result(report.run, report.token, { outcome: 'done', summary: '汇总完成', usage: { input: 6, output: 3 } })
     await bridge.tick()
     assert.equal((await current()).status, 'done')
     assert.equal((await current()).tokens, 26)
+    assert.equal((await poll()).job, null)
+
+    // The summary is the terminal step. Preview must read its actual final answer
+    // as well as each branch, including a branch with only a hub summary.
+    const parentId = batch.id
+    const context = await bridge('context', { parentId })
+    assert.equal(context.sourceTaskId, lead.id)
+    assert.equal(context.results.length, 3)
+    assert.equal(context.results[0].run, report.run)
+    assert.equal(context.results[0].lead, true)
+    assert.match(context.results[0].text, /等待进一步复核/)
+    assert.match(context.results.find(r => r.run === continued.run).text, /乙组共 17 条/)
+    assert.match(context.results.find(r => r.run === b.run).text, /复核到 42 条/)
+    assert.doesNotMatch(JSON.stringify(context), /tool-private|receipt-private|需要用户选择/)
+    const request = {
+      id: randomUUID(), taskId: randomUUID(), parentId, revision: context.revision, sourceTaskId: context.sourceTaskId,
+      goal: '补充分组核验和说明。', mode: 'plan', access: 'read', model: draft.model, effort: draft.effort
+    }
+    await assert.rejects(bridge('followup', { ...request, revision: 'stale' }))
+    await assert.rejects(bridge('followup', { ...request, sourceTaskId: randomUUID() }))
+    await assert.rejects(bridge('followup', { ...request, access: 'edit' }))
+    const plan = await bridge('followup', request)
+    assert.equal(plan.mode, 'plan')
+    assert.equal(plan.parentId, parentId)
+    assert.equal(plan.rootId, parentId)
+    assert.deepEqual(await bridge('followup', request), plan)
+    await assert.rejects(bridge('batch', { id: randomUUID(), planId: plan.id, title: '不可提前派发',
+      mode: 'batch', tasks: [{ ...draft, id: randomUUID() }] }))
+    await bridge.tick()
+    const proposal = (await poll()).job
+    assert.equal(proposal.agent.access, 'read')
+    assert.ok(proposal.rule.prompt.includes(request.goal))
+    assert.match(proposal.rule.prompt, /等待进一步复核/)
+    assert.match(proposal.rule.prompt, /乙组共 17 条/)
+    assert.match(proposal.rule.prompt, /复核到 42 条/)
+    assert.doesNotMatch(proposal.rule.prompt, /tool-private|receipt-private/)
+    const proposed = { tasks: [
+      { title: '追加核验', prompt: '再次核验。', role: '独立审查', dependsOn: [] },
+      { title: '再次汇总', prompt: '合并前一项。', role: '主代理', dependsOn: [1] }
+    ] }
+    await writeFinal(proposal, JSON.stringify(proposed))
+    await worker.result(proposal.run, proposal.token, { outcome: 'done', summary: '可审核' })
+    await bridge.tick()
+    const reviewed = await bridge('draftplan', { id: plan.id })
+    assert.deepEqual(reviewed, proposed)
+    await bridge.tick()
+    assert.equal((await poll()).job, null, 'neither generating nor opening a plan is approval')
+
+    const ids = reviewed.tasks.map(() => randomUUID())
+    const approved = {
+      id: randomUUID(), planId: plan.id, title: '审核后的新分工', mode: 'team',
+      tasks: reviewed.tasks.map((step, i) => ({ ...draft, ...step, id: ids[i],
+        dependsOn: step.dependsOn.map(n => ids[n - 1]) }))
+    }
+    approved.tasks[0].prompt = '按审核后的口径再次核验。'
+    const execution = await bridge('batch', approved)
+    assert.equal(execution.planId, plan.id)
+    assert.equal(execution.parentId, parentId)
+    assert.equal(execution.rootId, parentId)
+    assert.deepEqual(await bridge('batch', approved), execution)
+    await assert.rejects(bridge('batch', { ...approved, id: randomUUID(), mode: 'batch',
+      tasks: [{ ...draft, id: randomUUID() }] }), /已派发|已有对应执行记录/)
+    await bridge.tick()
+    const verification = (await poll()).job
+    assert.match(verification.rule.prompt, /按审核后的口径/)
+    await worker.result(verification.run, verification.token, { outcome: 'done', summary: '新口径已核验。' })
+    await bridge.tick()
+    const deliverable = (await poll()).job
+    assert.match(deliverable.rule.prompt, /新口径已核验/)
+    await worker.result(deliverable.run, deliverable.token, { outcome: 'done', summary: '新结论可以应用。' })
+    await bridge.tick()
+    assert.equal((await poll()).job, null)
+
+    // Reopen persisted workflows, then explicitly continue the latest result with
+    // just the lead. A browser-supplied path or text cannot replace host records.
+    bridge = await makeBridge({ root: home, app, store })
+    const again = await bridge('context', { parentId: execution.id })
+    const direct = { ...request, id: randomUUID(), taskId: randomUUID(), mode: 'direct', access: 'edit',
+      parentId: execution.id, revision: again.revision, sourceTaskId: again.sourceTaskId,
+      goal: '按新结论补充本地说明。', cwd: scratch, results: [{ text: 'untrusted-replacement' }] }
+    const single = await bridge('followup', direct)
+    assert.equal(single.parentId, execution.id)
+    assert.equal(single.rootId, parentId)
+    assert.equal(single.tasks.length, 1)
+    assert.equal(single.mode, 'batch')
+    await bridge.tick()
+    const leadJob = (await poll()).job
+    assert.equal(leadJob.agent.access, 'edit')
+    assert.equal(leadJob.rule.cwd, realpathSync.native(cwd))
+    assert.ok(leadJob.rule.prompt.includes(direct.goal))
+    assert.match(leadJob.rule.prompt, /新结论可以应用/)
+    assert.doesNotMatch(leadJob.rule.prompt, /untrusted-replacement/)
+    await worker.result(leadJob.run, leadJob.token, { outcome: 'done', summary: '追加已完成。' })
+    await bridge.tick()
+    assert.equal((await bridge('state')).flows.find(f => f.id === single.id).status, 'done')
     assert.equal((await poll()).job, null)
   })
 

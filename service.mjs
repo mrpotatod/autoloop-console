@@ -16,7 +16,7 @@ const quote = s => "'" + s.replaceAll("'", "''") + "'"
 
 // Only the standard per-user installation may interact with Windows Task Scheduler.
 // The recovery path deliberately has no command for registering or stopping tasks.
-function windowsDriver(root, app, privateDir) {
+export function windowsDriver(root, app, privateDir) {
   const system = join(process.env.SystemRoot || 'C:\\Windows', 'System32')
   const ps = join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const cli = join(app, 'bin', 'agent-autoloop.ts')
@@ -70,6 +70,7 @@ function windowsDriver(root, app, privateDir) {
     return result.stdout.trim() === 'started'
   }
   return {
+    check: () => task('check'),
     prepare: () => task('prepare'),
     recover: () => task('recover'),
     pid() {

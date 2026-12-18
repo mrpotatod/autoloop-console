@@ -5,6 +5,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { makeBridge, home } from './bridge.mjs';
+import { createFeishuRuntime } from './feishu.mjs';
 
 export const address='127.0.0.1';
 export const port=3351;
@@ -176,7 +177,12 @@ async function launch(){
   const interactive=!process.argv.includes('--link')&&!process.argv.includes('--serve');
   if(interactive)logLaunch('begin');
   const secret=owner();
-  const server=createServer(await makeBridge(),secret,origin,path.join(home,'console-data','sessions.json'),owner);
+  const bridge=await makeBridge();
+  const bot=createFeishuRuntime({bridge,store:path.join(home,'console-data')});
+  bridge.feishuInfo=bot.info;
+  const server=createServer(bridge,secret,origin,path.join(home,'console-data','sessions.json'),owner);
+  server.once('listening',bot.start);
+  server.once('close',bot.stop);
   await new Promise((resolve,reject)=>{
     server.once('error',e=>e.code==='EADDRINUSE'?resolve():reject(e));
     server.listen(port,address,resolve);

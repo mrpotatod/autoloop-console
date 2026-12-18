@@ -11,6 +11,7 @@ import { createRoles } from './roles.mjs';
 import { createService } from './service.mjs';
 import { createWorkflows } from './workflows.mjs';
 import { makePlanPrompt, parsePlan, readFinal } from './planner.mjs';
+import { legacyPlans, collectResults, followupDraft } from './continuity.mjs';
 
 export const home = path.join(homedir(), '.agent-autoloop');
 export const data = path.join(home, 'console-data');
@@ -105,6 +106,24 @@ export async function makeBridge({root=home,app=path.join(root,'app'),store=path
   const history=name=>hub('GET','runs?'+new URLSearchParams({rule:name}));
   const finalFor=r=>readFinal(root,r.link||!rules.list().some(m=>m.name===r.rule)?r:{...r,use:'codex'});
   const workflows=createWorkflows({store,rules,state,models,history,readFinal:finalFor});
+  const linked=legacyPlans(finalFor,async id=>{
+    const {runs}=await hub('GET','state?before='+idOf(id+1));
+    return runs.find(r=>r.id===id);
+  });
+  async function priorResults(parentId){
+    const flow=workflows.list().find(f=>f.id===parentId);
+    if(!flow||flow.mode==='plan'||flow.status!=='done')invalid('请从已完成的任务组发起续办。');
+    const {runs}=await state();
+    // Old completed runs can fall off the first history page.
+    for(const task of flow.tasks){
+      if(!runs.some(r=>r.id===task.run)&&Number.isSafeInteger(task.run)){
+        const page=await hub('GET','state?before='+idOf(task.run+1));
+        const row=page.runs.find(r=>r.id===task.run);
+        if(row)runs.push(row);
+      }
+    }
+    return {flow,preview:await collectResults(flow,runs,finalFor)};
+  }
   let lastOnline=null,monitorError='',checking=false,dispatching=false;
   async function monitor(){
     if(checking||service.info().changing)return;
@@ -152,10 +171,11 @@ export async function makeBridge({root=home,app=path.join(root,'app'),store=path
       case 'settings': return {...settings(),consoleVersion,defaultCwd,user:homedir(),templates:templates(),roles:roles.list(),service:serviceInfo()};
       case 'diagnose': return diagnose({root,app});
       case 'state': {
-        const s=publicState(await state());
+        const snapshot=await state(),s=publicState(snapshot);
+        const flows=await linked(workflows.list(),snapshot.runs);
         let target=null;
         try {target=localCodex()}catch{/* Keep history and diagnostics accessible if the user removed Codex. */}
-        return {...s,localCodex:target,managed:rules.list(),flows:workflows.list(),roles:roles.list(),service:serviceInfo()};
+        return {...s,localCodex:target,managed:rules.list(),flows,roles:roles.list(),service:serviceInfo(),feishu:bridge.feishuInfo?.()};
       }
       case 'health': return serviceInfo();
       case 'capacity': {
@@ -170,7 +190,27 @@ export async function makeBridge({root=home,app=path.join(root,'app'),store=path
         localCodex();
         if(!Array.isArray(b.tasks)||!b.tasks.length||b.tasks.length>12)invalid('每批可提交 1–12 个任务');
         const params={id:b.id,title:text(b.title,80),mode:allowed(b.mode,['team','batch']),tasks:b.tasks.map(taskFrom)};
+        if(b.planId!==undefined){
+          params.planId=text(b.planId,36);
+          const flows=workflows.list();
+          if(flows.some(f=>f.id===params.planId&&!f.rootId)){
+            const list=await linked(flows,(await state()).runs);
+            if(list.some(f=>f.planId===params.planId&&f.id!==b.id))invalid('方案已有对应执行记录，请核对后再操作。');
+          }
+        }
         return workflows.create(params);
+      }
+      case 'context': {
+        const {preview}=await priorResults(text(b.parentId,36));
+        return pick(preview,'results revision sourceTaskId');
+      }
+      case 'followup': {
+        available();
+        localCodex();
+        const {flow,preview}=await priorResults(text(b.parentId,36));
+        const draft=followupDraft(flow,preview,b,roles.list(),directory);
+        available();
+        return workflows.create(draft);
       }
       case 'plan': {
         available();
@@ -228,10 +268,14 @@ export async function makeBridge({root=home,app=path.join(root,'app'),store=path
       }
       case 'submit': {
         available();
-        const params=pick(b,'id prompt title model effort access cron cwd');
+        const params=pick(b,'id prompt title model effort access cron cwd resume instructions');
         params.cwd=directory(b.cwd);
         if(params.cron && !parseCron(text(params.cron,100))) invalid('请检查定时时间');
         return await rules.submit(params);
+      }
+      case 'schedule': {
+        available();
+        return rules.updateSchedule(pick(b,'name revision instructions resume'));
       }
       case 'remove': return await rules.remove(text(b.name,255)) || {ok:true};
       case 'rule': {

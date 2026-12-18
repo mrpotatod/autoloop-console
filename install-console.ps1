@@ -306,6 +306,7 @@ function Invoke-ConsoleSetup {
   $handler=Join-Path $dest 'server.mjs'
   $pattern='^"?' + [Regex]::Escape($node) + '"?\s+"' + [Regex]::Escape($handler) + '"(?:\s+--serve)?\s*$'
   $files=@('server.mjs','bridge.mjs','rules.mjs','planner.mjs','roles.mjs','workflows.mjs','service.mjs','doctor.mjs','launch.js','watch.js','package.json','LICENSE',
+    'feishu.mjs','feishu-profile.mjs','feishu-events.mjs','feishu-commands.mjs','continuity.mjs',
     'web\index.html','web\app.js','web\style.css','web\logo.svg','web\team.js','web\team.css','web\reconnect.js')
   $installedFiles=$files + @('autoloop.ico')
   if (!$Uninstall) {

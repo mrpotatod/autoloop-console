@@ -8,11 +8,26 @@ export function teamPage(ui) {
   const limits=()=>state()?.service||conf().service||{};
   const uuid=()=>crypto.randomUUID();
   const closed=['cancelled','done','failed'];
-  const words={pending:'待派发',dispatching:'派发中',queued:'排队中',running:'执行中',waiting:'等待中',done:'已完成',failed:'失败',blocked:'前置未完成',cancelled:'已取消',uncertain:'待核对',paused:'已暂停'};
-  const status=s=>pill([words[s]||s,s==='done'?'':['failed','uncertain'].includes(s)?'red':['blocked','cancelled','pending','paused'].includes(s)?'gray':s==='waiting'?'amber':'blue']);
+  const words={pending:'待派发',dispatching:'派发中',queued:'排队中',running:'执行中',waiting:'等待中',done:'已完成',failed:'失败',blocked:'前置未完成',cancelled:'已取消',uncertain:'待核对',paused:'已暂停',review:'待审核',issued:'已派发',prepared:'方案已生成'};
+  const status=s=>pill([words[s]||s,s==='done'||s==='issued'?'':['failed','uncertain'].includes(s)?'red':['blocked','cancelled','pending','paused'].includes(s)?'gray':['waiting','review'].includes(s)?'amber':'blue']);
   const typeText={batch:'批量任务',team:'协作任务',plan:'自动拆分'};
   const group=(...buttons)=>'<div class="cluster">'+buttons.join('')+'</div>';
   let view='board',editing=false,batch,index=0,opened=new Set(),showAll=false;
+  const planIssued=w=>w.mode==='plan'&&flows().some(f=>f.planId===w.id);
+  const flowStatus=w=>w.mode==='plan'&&w.status==='done'?(planIssued(w)?'issued':'review'):w.status;
+  const stepStatus=(w,t)=>w.mode==='plan'&&t.status==='done'?'prepared':t.status;
+  function nextAction(w){
+    if(flowStatus(w)==='review')return btn('reviewPlan','审核并派发','btn primary','compose',w.id);
+    if(w.status==='done'&&['batch','team'].includes(w.mode)&&w.tasks.every(t=>t.status==='done'&&t.rule&&t.run)){
+      return btn('followup','交给主代理继续','btn','compose',w.id);
+    }
+    return '';
+  }
+  function planNote(w){
+    if(flowStatus(w)!=='review')return '';
+    const similar=flows().some(f=>f.mode!=='plan'&&f.title===w.title&&!f.planId);
+    return block('主代理已生成分工方案。审核后还需确认派发，子任务才会开始。'+(similar?' 另有同名任务组，请先核对，避免重复派发。':''),'hint');
+  }
   function roleCard(r){
     const base=r.model?namedModel(r.model)+' · '+(r.effort||'默认强度'):'沿用任务的模型和强度';
     return `<article class="panel tile"><div class="row"><div class="entry"><span class="square violet">${ic('users')}</span><h3>${esc(r.name)}</h3></div>${btn('roleEdit','编辑','link','compose',r.id)}</div>
@@ -21,7 +36,7 @@ export function teamPage(ui) {
   function stepCard(t,i,w){
     const depends=t.dependsOn.map(id=>w.tasks.findIndex(o=>o.id===id)+1).join('、');
     return `<div class="step">
-      <div class="stepHead"><span class="idx">${i+1}</span><strong>${esc(t.title)}</strong>${status(t.status)}</div>
+      <div class="stepHead"><span class="idx">${i+1}</span><strong>${esc(t.title)}</strong>${status(stepStatus(w,t))}</div>
       <div class="meta"><span>${ic('users')}${esc(t.role||'通用 Codex')}</span><span>${esc(modelsLabel(t))}</span>${depends?'<span>'+ic('branch')+'依赖步骤 '+depends+'</span>':''}</div>
       ${t.summary?block(t.summary,'note'):''}
       ${t.error?block(t.error,'hint'):''}
@@ -36,17 +51,17 @@ export function teamPage(ui) {
   function flowCard(w){
     const done=w.tasks.filter(t=>t.status==='done').length,n=w.tasks.length;
     const open=opened.has(w.id);
-    const actions=[];
-    if(w.mode==='plan'&&w.status==='done')actions.push(btn('reviewPlan','审核方案','btn primary','compose',w.id));
+    const actions=[nextAction(w)];
     if(!closed.includes(w.status)){
       actions.push(w.status==='paused'?btn('flowResume','恢复派发','link','play',w.id):btn('flowPause','暂停派发','link','pause',w.id));
       actions.push(btn('flowCancel','取消待派','quiet red','',w.id));
     }
     actions.push(btn('flowToggle',open?'收起':'展开','quiet',open?'down':'right',w.id));
     return `<section class="panel flow"><div class="row wrap">
-      <div class="flowTitle"><div class="entry"><h3>${esc(w.title)}</h3>${status(w.status)}</div>
-      <div class="meta"><span>${typeText[w.mode]}</span><span>${clock(w.createdAt,true)}</span><span>${done} / ${n} 步完成</span><span>${num(w.tokens)} Token</span></div></div>${group(...actions)}</div>
-      <div class="segments">${w.tasks.map((t,i)=>`<span class="${esc(t.status)}" title="${i+1}. ${esc(t.title)} · ${esc(words[t.status])}"></span>`).join('')}</div>
+      <div class="flowTitle"><div class="entry"><h3>${esc(w.title)}</h3>${status(flowStatus(w))}</div>
+      <div class="meta"><span>${typeText[w.mode]}</span><span>${clock(w.createdAt,true)}</span>${w.mode==='plan'?'':'<span>'+done+' / '+n+' 步完成</span>'}<span>${num(w.tokens)} Token</span></div></div>${group(...actions)}</div>
+      ${planNote(w)}
+      <div class="segments">${w.tasks.map((t,i)=>`<span class="${esc(stepStatus(w,t))}" title="${i+1}. ${esc(t.title)} · ${esc(words[stepStatus(w,t)])}"></span>`).join('')}</div>
       ${open?'<div class="steps">'+w.tasks.map((t,i)=>stepCard(t,i,w)).join('')+'</div>':''}
       </section>`;
   }
@@ -126,8 +141,8 @@ export function teamPage(ui) {
   }
   const base=()=>({cwd:$('cwd').value.trim()||conf().defaultCwd,model:$('model').value,effort:$('effort').value});
   const step=(opt={})=>({id:uuid(),title:'',prompt:'',role:'',access:'read',dependsOn:[],...base(),...opt});
-  function make(tasks,title=''){
-    batch={id:uuid(),title,tasks};
+  function make(tasks,title='',planId){
+    batch={id:uuid(),title,tasks,...(planId?{planId}:{})};
     index=0;editing=true;view='board';go('team');drawEditor();
   }
   function selected(){return batch.tasks[index]}
@@ -137,6 +152,7 @@ export function teamPage(ui) {
     const choices=batch.tasks.slice(0,index).map((prev,i)=>`<label class="depend"><input type="checkbox" data-dep="${prev.id}" ${t.dependsOn.includes(prev.id)?'checked':''}><span>${i+1} · ${esc(workingTitle(prev,i))}</span></label>`).join('');
     root.innerHTML=`<section id="batchEditor" class="panel">
       <div class="row wrap builderHeader">${btn('backBoard','返回看板','quiet','back')}<div class="cluster">${btn('bulk','粘贴多条指令','link','copy')}${btn('discard','清空草稿','quiet','trash')}</div></div>
+      ${batch.planId?block('方案尚未执行。请检查每一步的指令、目录和权限，再点击下方「核对并派发」并确认。','hint'):''}
       <div class="builder">
         <div class="stepsNav">
           ${field('任务组名称','<input id="batchName" maxlength="80" placeholder="例如 项目分析" value="'+esc(batch.title)+'">')}
@@ -223,11 +239,13 @@ export function teamPage(ui) {
       if(!goal)throw Error('请填写协作目标');
       if(!isOnline())throw Error('中台正在重连，请稍后确认');
       const result=await api('plan',{id,taskId,goal,cwd:$('planDir').value.trim(),model:$('tmModel').value,effort:$('tmEffort').value});
-      opened.add(result.id);view='board';go('team');toast('生成后，请点击「审核方案」继续');await refresh(true);
+      opened.add(result.id);view='board';go('team');toast('方案生成后，请点击「审核并派发」继续');await refresh(true);
     });
   }
   async function review(id){
     const flow=flows().find(w=>w.id===id);
+    if(!flow||flowStatus(flow)!=='review')throw Error('没有可派发的方案，请刷新核对。');
+    if(batch?.planId===id){editing=true;go('team');drawEditor();return}
     const {tasks}=await api('draftplan',{id});
     const ids=tasks.map(()=>uuid());
     const owner=flow.tasks[0];
@@ -236,19 +254,164 @@ export function teamPage(ui) {
       return step({id:ids[i],title:t.title,prompt:t.prompt,role:role?.name||'',cwd:owner.cwd,
         model:role?.model||owner.model,effort:role?.model?role.effort:owner.effort,dependsOn:t.dependsOn.map(k=>ids[k-1])});
     });
-    const apply=()=>{make(draft,flow.title);toast('已生成只读草稿，请逐项检查任务内容和执行权限')};
+    const apply=()=>{make(draft,flow.title,id);toast('只读草稿尚未执行。请检查后点击「核对并派发」。')};
     if(batch)confirmBox('替换协作草稿','当前未派发的多 Agent 草稿将被新方案替换。','替换草稿',apply);
     else apply();
   }
   function showStep(key){
     const [id,k]=key.split(':'),w=flows().find(o=>o.id===id),t=w.tasks[k];
     dialog('任务 '+(+k+1)+' · '+t.title,
-      pairs([['角色',t.role||'通用 Codex'],['执行设置',modelsLabel(t)],['工作目录',t.cwd],['当前状态',words[t.status]],['用量',num(t.tokens)+' Token'],['前置任务',t.dependsOn.map(uid=>w.tasks.find(a=>a.id===uid)?.title).join('、')||'无']])+
+      pairs([['角色',t.role||'通用 Codex'],['执行设置',modelsLabel(t)],['工作目录',t.cwd],['当前状态',words[stepStatus(w,t)]],['用量',num(t.tokens)+' Token'],['前置任务',t.dependsOn.map(uid=>w.tasks.find(a=>a.id===uid)?.title).join('、')||'无']])+
       (t.error?block(t.error,'hint'):'')+'<h3>任务指令</h3>'+block(t.prompt,'detail long')+(t.summary?'<h3>结果摘要</h3>'+block(t.summary,'detail long'):''),
       btn('close','关闭')+(t.run?btn('detail','查看第 '+t.run+' 轮','btn primary','right',t.run):''),true);
   }
+  const kinds={all:'全部类型',team:'多 Agent',schedule:'定时任务',single:'独立任务'};
+  let category='all';
+  const historyOpen=new Set();
+  const replies=new Map();
+  function resetHistory(){
+    category='all';
+    historyOpen.clear();
+    replies.clear();
+  }
+  function categoryBar(items){
+    return '<div class="resultKinds" role="group" aria-label="任务类型">'+Object.entries(kinds).map(([id,label])=>{
+      const count=id==='all'?items.length:items.filter(g=>g.kind===id).length;
+      return `<button data-act="resultKind" data-key="${id}" aria-pressed="${category===id}">${label}<b>${count}</b></button>`;
+    }).join('')+'</div>';
+  }
+  const expandButton=(g,label)=>`<button class="quiet" aria-expanded="${historyOpen.has(g.key)}" data-act="resultToggle" data-key="${esc(g.key)}">${historyOpen.has(g.key)?ic('down')+'收起':ic('right')+label}</button>`;
+  const excerpt=(text,warning=false)=>text?block(String(text).slice(0,720),warning?'resultText resultError':'resultText'):'';
+  const meta=values=>'<div class="meta">'+values.filter(Boolean).map(v=>'<span>'+esc(v)+'</span>').join('')+'</div>';
+  function runLinks(r,inline=false){
+    if(!r?.id)return '';
+    const reply=inline?`<button class="link" aria-expanded="${replies.has(r.id)}" data-act="resultOutput" data-key="${esc(r.id)}">${replies.has(r.id)?ic('down')+'收起回复':ic('task')+'展开回复'}</button>`:
+      btn('output','查看回复','link','task',r.id);
+    return btn('detail','第 '+r.id+' 轮','quiet','history',r.id)+
+      (['done','nothing'].includes(r.state)?reply:'');
+  }
+  function bodyFor(r){
+    if(!replies.has(r.id))return excerpt(r.error||r.summary,!!r.error);
+    return block(replies.get(r.id),'resultFull')+block('原始回复不可用时显示中台摘要。','note');
+  }
+  function turnRow(r){
+    const usage=r.usage?num((r.usage.input||0)+(r.usage.output||0))+' Token':'';
+    return `<li><div class="resultLine">${pill(statOf(r))}${meta([clock(r.createdAt,true),usage])}${group(runLinks(r,true))}</div>
+      ${bodyFor(r)}</li>`;
+  }
+  function taskRow(w,t,stage){
+    const i=w.tasks.indexOf(t);
+    const deps=t.dependsOn.map(k=>w.tasks.findIndex(s=>s.id===k)+1).join('、');
+    const runs=stage.runs.filter(r=>r.rule===t.rule&&r.id!==t.run);
+    const current=stage.runs.find(r=>r.id===t.run)||{id:t.run,state:t.status};
+    return `<li>
+      <div class="resultLine"><span class="idx">${i+1}</span><strong>${esc(t.title)}</strong>${status(stepStatus(w,t))}
+      ${group(btn('stepInfo','分工详情','quiet','',w.id+':'+i),runLinks(current,true))}</div>
+      ${meta([t.role||'通用 Codex',mode(t.access),deps?'依赖步骤 '+deps:'',num(t.tokens)+' Token'])}
+      ${w.mode==='plan'&&!replies.has(t.run)?'':bodyFor({...t,id:t.run})}
+      ${runs.length?'<ol class="resultTurns">'+runs.map(turnRow).join('')+'</ol>':''}
+    </li>`;
+  }
+  function stageSection(stage,main){
+    const {flow:w,parent,plan}=stage;
+    const steps=w.tasks.map(t=>taskRow(w,t,stage)).join('');
+    const design=plan?`<div class="resultLine"><span>已派发的分工方案</span></div>
+      <ol class="resultSteps">${taskRow(plan,plan.tasks[0],stage)}</ol>`:'';
+    return `<section class="resultStage">
+      <div class="resultLine"><h4>${esc(w.title)}</h4>${status(flowStatus(w))}${!main?group(nextAction(w)):''}</div>
+      ${meta([clock(w.createdAt,true),parent?'接续「'+parent.title+'」':'首次任务',typeText[w.mode]])}
+      ${!main?planNote(w):''}${design}
+      <ol class="resultSteps">${steps}</ol>
+    </section>`;
+  }
+  function flowPreview(w){
+    if(w.mode==='plan')return planNote(w)||excerpt(w.tasks[0].error);
+    // A single terminal step in a DAG covers every other step. Parallel
+    // branches without a join must not be presented as one final answer.
+    const used=new Set(w.tasks.flatMap(t=>t.dependsOn));
+    const ends=w.tasks.filter(t=>!used.has(t.id));
+    const final=ends.length===1&&ends[0].status==='done'?ends[0]:null;
+    if(final){
+      const joined=w.tasks.length>1;
+      const summary=final.dependsOn.length===w.tasks.length-1&&(w.tasks.length>2||final.title.includes('汇总'));
+      const label=joined?(summary?'汇总结果':'最终步骤'):'执行结果';
+      return `<div class="resultPreview"><div class="resultLine"><strong>${label}</strong>${joined&&label!==final.title?'<span>'+esc(final.title)+'</span>':''}
+        ${group(final.run?btn('output','查看完整回复','link','task',final.run):'')}</div>
+        ${excerpt(final.summary)}</div>`;
+    }
+    const issues=w.tasks.filter(t=>t.error&&t.status!=='blocked');
+    const ready=w.tasks.filter(t=>t.status==='done');
+    const selected=issues.length?issues:ready;
+    return selected.slice(0,2).map(t=>`<div class="resultSnippet"><div class="resultLine"><strong>${esc(t.title)}</strong>
+      ${group(t.run?btn(t.error?'detail':'output',t.error?'核对原因':'查看回复','link','right',t.run):'')}</div>
+      ${excerpt(t.error||t.summary,!!t.error)}</div>`).join('');
+  }
+  function resultHeader(g,badge,info){
+    const [icon,tint]=g.kind==='team'?['users','violet']:g.kind==='schedule'?['calendar','teal']:['task',''];
+    return `<div class="resultHead"><span class="square ${tint}">${ic(icon)}</span>
+      <div><h3>${esc(g.title)}</h3>${meta([kinds[g.kind],...info])}</div>${badge}</div>`;
+  }
+  function flowResult(g){
+    const {flow:w,parent,focus}=g.target;
+    const progress=w.mode==='plan'?'分工方案':w.tasks.filter(t=>t.status==='done').length+' / '+w.tasks.length+' 步完成';
+    const info=[g.stages.length>1?g.stages.length+' 个阶段':'',progress,clock(w.createdAt,true),(g.stages.length>1?'本阶段 ':'')+num(w.tokens)+' Token'];
+    const expanded=historyOpen.has(g.key);
+    const archive=g.stages[0]!==g.target;
+    const label=w.mode==='plan'?'查看方案详情':'查看分工与轮次';
+    const ordered=[g.target,...g.stages.filter(s=>s!==g.target)];
+    const reviews=g.stages.filter(s=>s!==g.target&&flowStatus(s.flow)==='review');
+    return `<article class="resultCard">
+      ${resultHeader(g,status(flowStatus(w)),info)}
+      ${parent||archive?block((archive?'匹配阶段':'当前目标')+' · '+w.title,'resultGoal'):''}
+      ${focus?`<div class="resultLine"><strong>${esc(focus.title)}</strong>${focus.badge?pill(statOf(focus)):''}${group(runLinks(focus))}</div>`:''}
+      ${focus&&w.mode!=='plan'?excerpt(focus.error||focus.summary,!!focus.error):flowPreview(w)}
+      ${!expanded?reviews.map(({flow})=>`<div class="resultLine hint"><strong>另有待审核方案 · ${esc(flow.title)}</strong>${group(nextAction(flow))}</div>`).join(''):''}
+      <div class="resultLine">${expandButton(g,g.stages.length>1?'查看各阶段与分工':label)}
+        ${group(w.mode==='plan'&&w.tasks[0].run?btn('detail','生成记录','link','history',w.tasks[0].run):'',nextAction(w))}</div>
+      ${expanded?ordered.map(s=>stageSection(s,s===g.target)).join(''):''}
+    </article>`;
+  }
+  function singleResult(g){
+    const r=g.target,older=g.runs.filter(o=>o.id!==r.id);
+    const info=[g.runs[0]===r?'第 '+r.id+' 轮':'匹配第 '+r.id+' 轮',clock(r.createdAt,true),
+      g.kind==='schedule'?(g.line?.paused?'已暂停':g.line?.every||g.managed?.cron):'',
+      r.usage?num((r.usage.input||0)+(r.usage.output||0))+' Token':''];
+    return `<article class="resultCard">
+      ${resultHeader(g,pill(statOf(r)),info)}
+      ${!replies.has(r.id)?bodyFor(r):''}
+      <div class="resultLine">
+        ${older.length?expandButton(g,'其他 '+older.length+' 轮'):''}
+        ${group(g.managed?.cron?btn('scheduleSettings','调整要求','quiet','settings',g.managed.name):'',runLinks(r,true))}
+      </div>
+      ${replies.has(r.id)?bodyFor(r):''}
+      ${historyOpen.has(g.key)?'<ol class="resultTurns">'+older.map(turnRow).join('')+'</ol>':''}
+    </article>`;
+  }
+  function history(rows,filter,query){
+    const groups=historyGroups(state(),rows,filter,query);
+    const cards=groups.filter(g=>category==='all'||g.kind===category).map(g=>g.stages?flowResult(g):singleResult(g));
+    return categoryBar(groups)+(cards.length?'<div class="resultList">'+cards.join('')+'</div>':
+      empty('没有匹配的记录','试试其他任务类型、状态或关键词，也可以加载更早记录。'));
+  }
   async function action(a,k){
     switch(a){
+      case 'resultKind':case 'resultToggle':case 'resultOutput':{
+        if(a==='resultKind')category=k;
+        else if(a==='resultOutput'){
+          const id=Number(k);
+          if(replies.has(id))replies.delete(id);
+          else{
+            const {text}=await api('output',{id});
+            if(replies.size>=12)replies.delete(replies.keys().next().value);
+            replies.set(id,text||'未记录完整回复');
+          }
+        }
+        else if(historyOpen.has(k))historyOpen.delete(k);
+        else historyOpen.add(k);
+        ui.records();
+        const button=[...$('table').querySelectorAll('[data-act="'+a+'"]')].find(el=>el.dataset.key===k);
+        button?.focus({preventScroll:true});break;
+      }
       case 'capacity':capacity();break;
       case 'board':case 'roles':view=a;render();break;
       case 'roleEdit':roleEditor(k);break;
@@ -303,5 +466,78 @@ export function teamPage(ui) {
       }
     }
   }
-  return {render,action};
+  return {render,action,history,resetHistory};
+}
+
+// An agent run belongs to a specific step rule, never to a display name.
+// Keep the saved stages even if their turns are outside the current hub page.
+export function historyGroups(snapshot,rows,filter='all',query=''){
+  const flows=snapshot?.flows||[], byId=new Map(flows.map(f=>[f.id,f]));
+  const issued=new Set(flows.map(f=>f.planId).filter(Boolean));
+  const managed=new Map((snapshot?.managed||[]).map(m=>[m.name,m]));
+  const lines=new Map((snapshot?.lines||[]).map(l=>[l.name,l]));
+  const turns=new Map(),owned=new Set(),items=new Map();
+  const stamp=x=>Date.parse(x?.createdAt)||0;
+  const q=query.trim().toLowerCase(),number=/^#(\d+)$/.exec(q)?.[1];
+  const contains=(...text)=>text.some(s=>String(s??'').toLowerCase().includes(q));
+  const runMatches=r=>number?String(r.id)===number:contains('#'+r.id,r.rule,r.agent,r.summary,r.error);
+  const matches=(active,done)=>filter==='all'||(filter==='running'?active:filter==='done'?done:!active&&!done);
+  const live=r=>['claimed','queued','unknown'].includes(r.state);
+  const runStatus=r=>matches(live(r),r.state==='done');
+  // Earlier pages may overlap the live state. Prefer the first (live) row.
+  const unique=new Map();
+  for(const r of rows)if(!unique.has(r.id))unique.set(r.id,r);
+  for(const r of [...unique.values()].sort((a,b)=>b.id-a.id)){
+    if(!turns.has(r.rule))turns.set(r.rule,[]);
+    turns.get(r.rule).push(r);
+  }
+  for(const w of flows){
+    if(w.mode==='plan'&&issued.has(w.id))continue;
+    const plan=byId.get(w.planId),parent=byId.get(w.parentId);
+    const root=byId.get(w.rootId)||byId.get(parent?.rootId)||parent||w;
+    const key='flow:'+root.id;
+    if(!items.has(key))items.set(key,{key,title:root.title,stages:[],kind:'single'});
+    const group=items.get(key);
+    if(plan||w.mode!=='batch'||w.tasks.length>1||parent)group.kind='team';
+    const all=plan?[...w.tasks,...plan.tasks]:w.tasks;
+    const runs=all.flatMap(t=>{
+      if(!t.rule)return [];
+      owned.add(t.rule);
+      return turns.get(t.rule)||[];
+    }).sort((a,b)=>b.id-a.id);
+    const active=['queued','running'].includes(w.status)||runs.some(r=>live(r)&&all.some(t=>t.run===r.id));
+    const done=w.status==='done'&&w.mode!=='plan';
+    // A later manual rerun can fail or be active while the recorded step is
+    // still complete. Show that specific turn, without replacing the saved result.
+    const groupHit=!number&&contains(root.title,w.title,plan?.title);
+    const stepHit=t=>number?String(t.run)===number:contains('#'+t.run,t.title,t.role,t.rule,t.summary,t.error);
+    const task=groupHit?null:all.find(stepHit);
+    const row=groupHit?null:runs.find(runMatches);
+    const hit=matches(active,done)&&(groupHit||task||row);
+    const extra=runs.find(r=>!all.some(t=>t.run===r.id)&&runStatus(r)&&(groupHit||runMatches(r)));
+    let focus=null;
+    if(hit&&task){
+      focus={id:task.run,title:task.title,state:task.status,error:task.error,summary:task.summary};
+    }else if(hit&&row||extra&&(!hit||live(extra))){
+      const r=hit&&row||extra;
+      focus={...r,title:all.find(t=>t.rule===r.rule)?.title||r.rule,badge:true};
+    }
+    group.stages.push({flow:w,plan,parent,runs,hit:!!(hit||extra),focus,at:Math.max(stamp(w),stamp(runs[0]))});
+  }
+  const result=[];
+  for(const group of items.values()){
+    group.stages.sort((a,b)=>stamp(b.flow)-stamp(a.flow));
+    const target=group.stages.find(s=>s.hit);
+    if(target)result.push({...group,target,at:Math.max(...group.stages.map(s=>s.at))});
+  }
+  for(const [rule,runs] of turns){
+    if(owned.has(rule))continue;
+    const m=managed.get(rule),line=lines.get(rule);
+    const title=m?.title||rule;
+    const target=runs.find(r=>runStatus(r)&&((!number&&contains(title))||runMatches(r)));
+    if(!target)continue;
+    const kind=m?.cron||line?.next||line?.every?'schedule':'single';
+    result.push({key:'rule:'+rule,kind,title,managed:m,line,runs,target,at:stamp(target)});
+  }
+  return result.sort((a,b)=>b.at-a.at);
 }

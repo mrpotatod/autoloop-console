@@ -210,6 +210,23 @@ dialog::backdrop{background:#0e1c3e50;backdrop-filter:blur(3px)}
 .pick i{color:#6985d7}
 .detail{background:#f5f7fb;border-radius:10px;line-height:1.75;padding:13px 15px;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;max-height:310px;overflow:auto}
 .detail.long{max-height:50vh}
+.instructionFold summary,.carryResults summary{cursor:pointer;font-weight:600;line-height:1.6;padding:7px 0;overflow-wrap:anywhere}
+.memoryBox,.scheduleMemory{display:grid;gap:10px;border:1px solid var(--edge);padding:15px;border-radius:12px;background:#f8faff;min-width:0}
+.scheduleMemory span,.carryHead span,.resumeOption{display:flex;align-items:center;gap:7px;color:#465d8c;font-weight:550}
+.memoryBox textarea{width:100%;background:white;border:1px solid #dce2ed;padding:10px 12px;border-radius:9px;line-height:1.7;resize:vertical}
+.memoryBox textarea:focus{border-color:var(--blue);box-shadow:0 0 0 3px #5476ed13}
+.resumeOption{cursor:pointer;color:var(--ink);padding-top:9px;border-top:1px solid var(--edge)}
+.resumeOption input{width:16px;height:16px;accent-color:var(--blue)}
+.scheduleText{white-space:pre-wrap;line-height:1.65;font-size:13px;color:var(--sub);overflow-wrap:anywhere}
+.carryHead span{font-size:12px;color:var(--blue);margin-bottom:6px}
+.carryResults{border:1px solid var(--edge);border-radius:12px;padding:3px 14px;max-height:32vh;overflow:auto}
+.carryResults details+details{border-top:1px solid var(--edge)}
+.carryResults summary{padding:11px 0}
+.carryResults summary span{color:var(--blue);margin:0 9px 0 3px;font-variant-numeric:tabular-nums}
+.carryResults summary small{color:var(--muted);font-weight:400;margin-left:9px}
+.carryResults .detail{font-size:13px;margin-bottom:10px;max-height:none}
+.followModels{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}
+.dialogbody.stack{grid-template-columns:minmax(0,1fr)}
 .detail.mono{font-size:13px;font-family:Consolas,"Microsoft YaHei UI",monospace}
 .threadLink{color:var(--blue);font-weight:550;justify-self:start;font-size:13px}
 .threadLink:hover{text-decoration:underline}

@@ -70,7 +70,7 @@ function normalise(input, models) {
 }
 
 // Bound the JSON after quoting, including newlines, quotes and control characters.
-function quoted(value, budget) {
+export function quoted(value, budget) {
   const str = value.replaceAll('\0', '').toWellFormed()
   if (JSON.stringify(str).length <= budget) return JSON.stringify(str)
   let left = 0, right = Math.min(str.length, budget)
@@ -147,6 +147,24 @@ export function createWorkflows({ store, rules, state, models, history, readFina
 
   async function create(input) {
     const draft = normalise(input, models())
+    // Only a local operator can approve a plan. Link once, in the same write as
+    // the new group. Never take the root or ancestry from a generated plan.
+    const plan = input.planId && flows.find(f => f.id === input.planId)
+    if (input.planId !== undefined) {
+      requireValue(plan && plan.mode === 'plan' && plan.status === 'done' && draft.mode !== 'plan',
+        '拆分方案不存在或尚未完成，请刷新后重试。', 409)
+      requireValue(!flows.some(f => f.planId === plan.id && f.id !== draft.id),
+        '这份方案已派发，请在任务记录中查看进度。', 409)
+      draft.planId = plan.id
+    }
+    const parentId = plan ? plan.parentId : input.parentId
+    if (parentId !== undefined) {
+      const parent = flows.find(f => f.id === parentId)
+      requireValue(parent && parent.mode !== 'plan' && parent.status === 'done' &&
+        parent.tasks.every(t => t.status === 'done'), '只能继续已完成的任务组。', 409)
+      draft.parentId = parent.id
+      draft.rootId = parent.rootId || parent.id
+    }
     const fingerprint = signature(draft)
     const prior = flows.find(f => f.id === draft.id)
     if (prior) {
@@ -155,7 +173,7 @@ export function createWorkflows({ store, rules, state, models, history, readFina
     }
     const ids = new Set(draft.tasks.map(t => t.id))
     requireValue(!flows.some(f => f.tasks.some(t => ids.has(t.id))), '任务编号已存在，请使用新的任务编号。', 409)
-    const flow = { ...draft, fingerprint, createdAt: new Date().toISOString(), status: 'queued', tokens: 0,
+    const flow = { ...draft, rootId: draft.rootId || draft.id, fingerprint, createdAt: new Date().toISOString(), status: 'queued', tokens: 0,
       tasks: draft.tasks.map(t => ({ ...t, status: 'pending', rule: '', run: null, summary: '', error: '', tokens: 0 })) }
     flows.unshift(flow)
     try { persist() } catch (err) { flows.shift(); throw err }

@@ -13,10 +13,12 @@ $files = @(
   'install.cmd','install-console.ps1','打开控制台.cmd','先读我.html','LICENSE','package.json',
   'README.md','SECURITY.md','CHANGELOG.md','docs/overview.svg','docs/install.md','docs/guide.md',
   'docs/troubleshooting.md','docs/development.md','launch.js','watch.js','icon.mjs','bridge.mjs',
+  'docs/feishu.md','scripts/pair-feishu.mjs','scripts/enable-feishu-cards.mjs',
+  'feishu.mjs','feishu-profile.mjs','feishu-events.mjs','feishu-commands.mjs','continuity.mjs',
   'server.mjs','doctor.mjs','planner.mjs','roles.mjs','rules.mjs','service.mjs','workflows.mjs',
   'web/app.js','web/index.html','web/logo.svg','web/reconnect.js','web/style.css','web/team.css','web/team.js'
 )
-foreach ($entry in @($zip,$checksum,(Join-Path $root 'web'),(Join-Path $root 'docs'))) {
+foreach ($entry in @($zip,$checksum,(Join-Path $root 'web'),(Join-Path $root 'docs'),(Join-Path $root 'scripts'))) {
   if ((Test-Path -LiteralPath $entry) -and ([IO.File]::GetAttributes($entry) -band [IO.FileAttributes]::ReparsePoint)) { throw "Linked path $entry" }
 }
 $bytes=@{}
