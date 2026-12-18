@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="294" viewBox="0 0 1080 294" role="img" aria-labelledby="title desc">
+  <title id="title">本机工作台与多 Agent 协作示意</title>
+  <desc id="desc">完成连接检查后，两个 Codex 任务可以并行运行。两项完成后由主代理汇总。图中为示例任务。</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".45"><stop stop-color="#edf3ff"/><stop offset="1" stop-color="#f6f8fc"/></linearGradient>
+    <linearGradient id="logo" x2=".8" y2="1"><stop stop-color="#3159e4"/><stop offset="1" stop-color="#657ff3"/></linearGradient>
+    <style>
+      text{font-family:'Segoe UI','Microsoft YaHei UI','PingFang SC','Noto Sans CJK SC',sans-serif;fill:#162746;font-size:17px}
+      .head{font-size:19px;font-weight:600}.brand{font-size:22px;letter-spacing:-.5px;font-weight:700}
+      .sub{font-size:15px;fill:#63728d}.blue{fill:#3559d7;font-weight:600}.status{fill:#09815e;font-size:15px;font-weight:600}
+      .panel{fill:white;stroke:#dae3f4}.path{fill:none;stroke:#96acec;stroke-width:2}
+    </style>
+  </defs>
+  <rect width="1080" height="294" rx="20" fill="url(#bg)"/>
+  <g transform="translate(34 22)">
+    <rect width="34" height="34" rx="10" fill="url(#logo)"/>
+    <path d="M17 17C13 9 6 9 6 17s7 8 11 0s11-8 11 0s-7 8-11 0Z" stroke="#fff" stroke-width="2.6" fill="none"/>
+    <text x="44" y="25" class="brand">Autoloop</text>
+    <text x="207" y="24" class="sub">工作台</text><text x="299" y="24" class="blue">多 Agent</text>
+    <text x="412" y="24" class="sub">任务记录</text>
+    <text x="671" y="24" class="sub">协作示例</text>
+    <circle cx="826" cy="18" r="5" fill="#13b084"/><text x="840" y="24" class="status">中台在线</text>
+    <text x="944" y="24" class="sub">并发 2 / 2</text>
+  </g>
+  <path class="path" d="M291 169H350Q364 169 364 155V128Q364 114 378 114H425M364 155V210Q364 224 378 224H425M674 114H726Q740 114 740 128V210Q740 224 726 224H674M740 169H791"/>
+  <path d="M418 109l8 5-8 5M418 219l8 5-8 5M784 164l8 5-8 5" class="path"/>
+  <g transform="translate(34 91)">
+    <rect class="panel" width="258" height="156" rx="15"/>
+    <text x="23" y="35" class="blue">01　连接检查</text>
+    <text x="23" y="75" class="head">选择本机项目目录</text>
+    <text x="23" y="106" class="sub">沿用 Codex 登录状态</text>
+    <text x="23" y="131" class="sub">确认任务与权限</text>
+  </g>
+  <g transform="translate(430 70)">
+    <rect class="panel" width="244" height="88" rx="14"/>
+    <text x="22" y="34" class="head">检查安装文档</text>
+    <text x="22" y="63" class="sub">文献阅读　·　只读</text>
+    <rect y="110" class="panel" width="244" height="88" rx="14"/>
+    <text x="22" y="144" class="head">梳理测试覆盖</text>
+    <text x="22" y="173" class="sub">编程　·　只读</text>
+  </g>
+  <g transform="translate(798 91)">
+    <rect class="panel" width="248" height="156" rx="15"/>
+    <text x="23" y="35" class="blue">02　等待两项完成</text>
+    <text x="23" y="75" class="head">主代理汇总</text>
+    <text x="23" y="106" class="sub">交叉核对结论</text>
+    <text x="23" y="131" class="sub">生成发布前检查清单</text>
+  </g>
+</svg>

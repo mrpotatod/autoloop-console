@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Autoloop · 正在连接</title>
+<link rel="icon" href="/logo.svg">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/team.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header><div class="bar shell">
+  <a class="brand" href="#home"><img src="/logo.svg" alt="">Autoloop</a>
+  <nav aria-label="主导航">
+    <button data-page="home" class="active"><i data-i="grid"></i>工作台</button>
+    <button data-page="team"><i data-i="users"></i>多 Agent</button>
+    <button data-page="runs"><i data-i="history"></i>任务记录</button>
+    <button data-page="schedule"><i data-i="calendar"></i>定时任务</button>
+    <button data-page="templates"><i data-i="layers"></i>模板库</button>
+  </nav>
+  <div class="conn"><button id="connection" data-act="info"><span class="dot"></span><span id="status">连接中</span></button>
+    <button class="iconbtn" title="待处理" aria-label="查看待处理" data-page="inbox"><i data-i="bell"></i><b id="notif" hidden></b></button>
+    <button class="avatar" title="本机信息" aria-label="本机信息" data-act="info"><i data-i="computer"></i></button>
+  </div>
+</div></header>
+<main class="shell" id="main" hidden>
+  <div class="pagehead"><h1 id="pageTitle">工作台</h1>
+    <div class="sync"><button data-act="capacity" id="capacityLabel" title="设置最大并发数"><i data-i="settings"></i><span id="capacityText">并发设置</span></button><span id="syncText"></span><button title="刷新" aria-label="刷新" class="iconbtn" data-act="refresh"><i data-i="refresh"></i></button></div>
+  </div>
+  <div class="warning" id="warning" hidden></div>
+  <div id="home">
+    <section id="startGuide" class="panel startGuide" aria-label="快速上手" hidden>
+      <span class="square"><i data-i="shield"></i></span>
+      <div><h2>第一次使用</h2><p class="note">先检查本机连接，再选择工作目录。填入示例后，可以核对内容并手动执行。</p></div>
+      <div class="cluster"><button class="btn" data-act="diagnose">连接检查</button><button class="btn primary" data-act="sample">填入只读示例</button></div>
+      <button class="iconbtn" data-act="hideGuide" title="收起引导" aria-label="收起引导"><i data-i="close"></i></button>
+    </section>
+    <div class="columns">
+      <section class="panel compose">
+        <div class="row top"><h2><i data-i="compose"></i>新建任务</h2><div class="cluster"><button class="link" data-act="chooseTemplate"><i data-i="layers"></i>使用模板<i data-i="down"></i></button><button class="link newBatch" data-act="batch"><i data-i="users"></i>批量派发</button></div></div>
+        <div class="editor">
+          <textarea id="prompt" aria-label="任务指令" maxlength="12000" placeholder="描述你希望 Codex 完成的任务…" spellcheck="false"></textarea>
+          <div class="editorbar"><span id="charCount">0 / 12,000</span><button class="iconbtn" data-act="expand" aria-label="展开编辑器" title="展开编辑器"><i data-i="expand"></i></button></div>
+        </div>
+        <div class="pathline">
+          <label for="cwd">工作目录</label>
+          <div class="pathbox"><i data-i="folder"></i><input id="cwd" autocomplete="off" spellcheck="false" aria-label="工作目录">
+          <button data-act="browse" class="link">浏览</button></div>
+        </div>
+        <div class="settings">
+          <label>调用模型<div class="selectbox"><i data-i="box"></i><select id="model" aria-label="调用模型"></select><i data-i="down"></i></div></label>
+          <label>推理强度<div class="selectbox"><i data-i="gauge"></i><select id="effort" aria-label="推理强度"></select><i data-i="down"></i></div></label>
+          <label>执行权限<div class="selectbox"><i data-i="shield"></i><select id="access" aria-label="执行权限"><option value="read">只读</option><option value="edit">工作区可写</option></select><i data-i="down"></i></div></label>
+        </div>
+        <div class="row actions">
+          <button class="quiet" data-act="save"><i data-i="bookmark"></i>保存为模板</button>
+          <div class="cluster"><button class="btn" data-act="schedule"><i data-i="clock"></i>定时执行</button><button class="btn primary" data-act="submit"><i data-i="play"></i>立即执行</button></div>
+        </div>
+      </section>
+      <aside>
+        <section class="usage" id="usage">
+          <div class="row"><h2><i data-i="activity"></i>Token 用量</h2><div class="switch"><button class="on" data-period="today">今天</button><button data-period="week">近 7 天</button></div></div>
+          <div id="usageBody"></div>
+          <svg id="waves" viewBox="0 0 420 130" preserveAspectRatio="none" aria-hidden="true"></svg>
+        </section>
+        <section class="panel counts">
+          <div class="row"><h2>任务概览</h2><button data-page="runs" class="iconbtn" title="全部任务" aria-label="全部任务"><i data-i="arrowUp"></i></button></div>
+          <div id="counts"></div>
+        </section>
+      </aside>
+    </div>
+  </div>
+  <section id="team" hidden></section>
+  <section id="records" class="panel records">
+    <div class="row" id="recentHead"><h2>最近任务</h2><button class="link" data-page="runs">查看全部<i data-i="arrow"></i></button></div>
+    <div class="filters" id="filters" hidden>
+      <div id="filterButtons" class="tabs"></div>
+      <label class="search"><i data-i="search"></i><input type="search" placeholder="搜索任务或编号" aria-label="搜索任务" id="search"></label>
+    </div>
+    <div id="table"></div>
+    <div id="pagination" hidden><button data-act="more" class="link">加载更早记录<i data-i="down"></i></button></div>
+  </section>
+  <div id="other" hidden></div>
+  <footer><span><i data-i="lock"></i> 仅本机访问</span><div class="cluster"><button class="quiet" data-act="diagnose">连接检查</button><button class="quiet" data-act="info">连接信息<i data-i="right"></i></button></div></footer>
+</main>
+<div id="gate"><img src="/logo.svg" alt=""><h2>正在连接 Autoloop…</h2></div>
+<dialog id="modal" aria-labelledby="modalTitle"></dialog>
+<div role="status" id="toast" hidden></div>
+</body>
+</html>

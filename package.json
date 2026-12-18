@@ -1,0 +1,16 @@
+{
+  "name": "autoloop-console",
+  "version": "1.0.0",
+  "description": "用于本机 Agent Autoloop 和 Codex CLI 的 Windows 中文控制台",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "repository": "github:mrpotatod/autoloop-console",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node server.mjs",
+    "doctor": "node doctor.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "package": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1"
+  }
+}
